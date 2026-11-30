@@ -346,89 +346,29 @@ jobs:
           set -euo pipefail
           curl -fLSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -
 
-      - name: "🔧 Integrate KernelSU-Next + SUSFS"
-        working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
+      - name: "🔧 Setup KSU-Next(pershoot) + Multi Manager with SUSFS"
+        if: matrix.kernel.name == 'Sapphire-KSU'
+        working-directory: ./${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
         shell: bash
         run: |
           set -euo pipefail
+          rm -rf ./KernelSU ./KernelSU-Next ./drivers/kernelsu
 
-          echo "📦 Installing KernelSU-Next..."
-          rm -rf ./KernelSU-Next ./KernelSU ./drivers/kernelsu
-          curl -fLSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
-
-          KSU_DIR="$PWD/KernelSU-Next"
-          test -d "$KSU_DIR" || { echo "ERROR: KernelSU-Next source directory missing"; exit 1; }
-          test -f "$KSU_DIR/kernel/Kbuild" || { echo "ERROR: KernelSU-Next kernel/Kbuild missing"; exit 1; }
-          test -L drivers/kernelsu || { echo "ERROR: setup.sh did not create drivers/kernelsu symlink"; exit 1; }
-          test -e drivers/kernelsu/Kbuild || { echo "ERROR: drivers/kernelsu does not resolve to the KSU kernel tree"; exit 1; }
-
-          echo "📦 Fetching SUSFS patches..."
-          git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git \
-            -b gki-android13-5.15 susfs4ksu
-
-          SUSFS_KERNEL_PATCH="$PWD/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android13-5.15.patch"
-          KSU_PATCH="$PWD/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
-
-          test -s "$SUSFS_KERNEL_PATCH" || { echo "ERROR: SUSFS kernel patch missing"; exit 1; }
-          test -s "$KSU_PATCH" || { echo "ERROR: SUSFS KernelSU patch missing"; exit 1; }
-
-          # Remove stale rejects from earlier, unrelated patch steps before checking SUSFS.
-          find . -name '*.rej' -type f -delete
-
-          echo "🔧 Applying SUSFS kernel patch..."
-          # Do not silently accept partial application. A rejected hunk means SUSFS
-          # integration is incomplete and the build must stop.
-          patch --batch --forward --fuzz=3 -p1 < "$SUSFS_KERNEL_PATCH" 2>&1 | tee /tmp/susfs-kernel-patch.log
-          if find . -path './.git' -prune -o -name '*.rej' -print | grep -q .; then
-            echo "ERROR: SUSFS kernel patch left rejected hunks:"
-            find . -path './.git' -prune -o -name '*.rej' -print
-            exit 1
+          echo "📦 Installing KSU..."
+          echo "Applying KernelSU-Next (dev-susfs)..."
+          curl -fLSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
+          echo "Applying All Managers Patch..."
+          curl -fLSs "https://raw.githubusercontent.com/RapliVx/kernel_builder/refs/heads/main/patch/ksun-add-more-managers-support.patch" | patch -p1 -d KernelSU-Next
+          if [ ! -L "drivers/kernelsu" ]; then
+             ln -sf ../KernelSU-Next drivers/kernelsu
           fi
 
-          echo "📁 Installing SUSFS implementation files..."
-          install -D -m 0644 susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
-          install -D -m 0644 susfs4ksu/kernel_patches/include/linux/susfs.h include/linux/susfs.h
-          install -D -m 0644 susfs4ksu/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
-
-          grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile || {
-            echo "ERROR: SUSFS object is not wired into fs/Makefile"
-            exit 1
-          }
-
-          echo "🔧 Applying SUSFS KernelSU-Next integration patch..."
-          (
-            cd KernelSU-Next
-            patch --batch --forward --fuzz=3 -p1 < "$KSU_PATCH"
-          ) 2>&1 | tee /tmp/susfs-ksu-patch.log
-
-          echo "🔍 Verifying complete SUSFS integration..."
-          grep -q '^config KSU_SUSFS$' KernelSU-Next/kernel/Kconfig
-          grep -q 'susfs_init();' KernelSU-Next/kernel/core/init.c
-          grep -q 'CONFIG_KSU_SUSFS' KernelSU-Next/kernel/Kconfig
-          grep -q 'SUSFS_VERSION' include/linux/susfs.h
-          grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile
-
-          # setup.sh already links drivers/kernelsu directly to KernelSU-Next/kernel.
-          # Keep that link; do not replace it with a second-level symlink.
+          echo "✔ KSU installed successfully"
 
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
           cat >> "$CONFIG_FILE" << 'EOF'
           CONFIG_KSU=y
-          CONFIG_KSU_SUSFS=y
-          CONFIG_KSU_SUSFS_SUS_PATH=y
-          CONFIG_KSU_SUSFS_SUS_MOUNT=y
-          CONFIG_KSU_SUSFS_SUS_KSTAT=y
-          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-          CONFIG_KSU_SUSFS_ENABLE_LOG=y
-          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
-          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
-          CONFIG_KSU_SUSFS_SUS_MAP=y
-          CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
           EOF
-
-          rm -rf susfs4ksu
-          echo "✅ KernelSU-Next and SUSFS integration verified"
 
       - name: "📝 Append custom Makefile line"
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
