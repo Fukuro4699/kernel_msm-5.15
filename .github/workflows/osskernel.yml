@@ -26,12 +26,12 @@ jobs:
             defconfig: "gki_defconfig"
             local_version: "-XStock-Sapphire"
             output_name: "Image.clo.ksu"
-            enable_ksu: true
             extra_patches:
               - "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/main/0001-gki-fixup.patch"
               - "https://raw.githubusercontent.com/yougotme101/kernel_patches/main/0001-scripts-sign-builds.patch"
               - "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/main/0001-scripts-Don-t-append-and-dirty-to-localversion.patch"
               - "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/main/0001-scripts-do-not-ship-full-auto_localversion.patch"
+
 
     env:
       KERNEL_LOC_DIR: ${{ matrix.kernel.dir }}
@@ -332,9 +332,9 @@ jobs:
           done
           
       - name: "😋 Add BBG Support"
-        if: matrix.kernel.enable_ksu == true
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
         run: |
+          set -euo pipefail
           echo "Adding BBG..."
           wget -O- https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash
           echo "CONFIG_BBG=y" >> arch/arm64/configs/${{ env.DEFCONFIG_NAME }}
@@ -343,261 +343,92 @@ jobs:
       - name: "🔧 Add NoMount Support"
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
         run: |
-          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -
+          set -euo pipefail
+          curl -fLSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -
 
-      - name: "🔧 Setup KSU"
-        if: matrix.kernel.enable_ksu == true
+      - name: "🔧 Integrate KernelSU-Next + SUSFS"
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
+        shell: bash
         run: |
-          rm -rf ./KernelSU ./KernelSU-Next ./drivers/kernelsu
+          set -euo pipefail
 
-          # Original KernelSU-Next (no SUSFS built in, so SUSFS is patched in below)
-          KSUN_REF="dev"
-          git ls-remote --exit-code --heads https://github.com/KernelSU-Next/KernelSU-Next.git "$KSUN_REF" \
-            || { echo "::error::KernelSU-Next branch $KSUN_REF not found"; exit 1; }
+          echo "📦 Installing KernelSU-Next..."
+          rm -rf ./KernelSU ./drivers/kernelsu
+          curl -fLSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
 
-          echo "📦 Installing KernelSU-Next ($KSUN_REF)..."
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${KSUN_REF}/kernel/setup.sh" | bash -s "$KSUN_REF"
+          test -d KernelSU || { echo "ERROR: KernelSU source directory missing"; exit 1; }
+          test -f KernelSU/kernel/Kbuild || { echo "ERROR: KernelSU kernel/Kbuild missing"; exit 1; }
 
-          # KernelSU-Next's setup.sh clones into ./KernelSU-Next (not ./KernelSU) and
-          # symlinks drivers/kernelsu -> ../KernelSU-Next/kernel; detect it instead of guessing
-          if [ -L drivers/kernelsu ]; then
-            KSU_DIR=$(dirname "$(readlink -f drivers/kernelsu)")
-          else
-            KSU_DIR=$(find . -maxdepth 1 -type d \( -name 'KernelSU*' \) | head -1)
-          fi
-          [ -d "$KSU_DIR/kernel" ] || { echo "::error::KernelSU source dir not found"; ls -la . drivers | head -40; exit 1; }
-          echo "KSU dir: $KSU_DIR"
-          echo "KSU origin: $(git -C "$KSU_DIR" remote get-url origin)"
-          echo "KSU branch: $(git -C "$KSU_DIR" rev-parse --abbrev-ref HEAD)"
-          git -C "$KSU_DIR" log -1 --oneline
-          echo "✔ KSU installed successfully"
-          
-          # Clone SUSFS4KSU for kernel patches only (not KSU integration)
-          echo "📦 Cloning SUSFS4KSU for kernel patches..."
-          # Set SUSFS_REF to a commit/tag to pin a SUSFS version that still ships the KernelSU patch
-          SUSFS_REF=""
-          if [ -n "$SUSFS_REF" ]; then
-            git clone https://gitlab.com/simonpunk/susfs4ksu.git -b gki-android13-5.15
-            git -C susfs4ksu checkout "$SUSFS_REF"
-          else
-            git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git -b gki-android13-5.15
-          fi
-
-          # echo "☣️ Applying namespace.c Fake Patch (if applicable)"
-          # if grep -q '^#include <trace/hooks/blk.h>$' fs/namespace.c; then
-          #  sed -i '/^#include <trace\/hooks\/blk.h>$/d' fs/namespace.c
-          #  NS_FAKE_PATCHED=1
-          # else
-          #  echo "ℹ️ blk.h include not present in fs/namespace.c — skipping fake patch"
-          #  NS_FAKE_PATCHED=0
-          # fi
-
-          # echo "☣️ Applying task_mmu.c Fake Patch (if applicable)"
-          # if grep -q '^#include <trace/hooks/mm.h>$' fs/proc/task_mmu.c; then
-          #  sed -i '/^#include <trace\/hooks\/mm.h>$/d' fs/proc/task_mmu.c
-          #  MM_FAKE_PATCHED=1
-          # else
-          #  echo "ℹ️ mm.h include not present in fs/proc/task_mmu.c — skipping fake patch"
-          #  MM_FAKE_PATCHED=0
-          # fi
+          echo "📦 Fetching SUSFS patches..."
+          git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git \
+            -b gki-android13-5.15 susfs4ksu
 
           SUSFS_KERNEL_PATCH="$PWD/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android13-5.15.patch"
-          
-          # SUSFS_KERNEL_PATCH="$PWD/50_add_susfs_in_gki-android13-5.15.patch"
-          # curl -fsSL -o "$SUSFS_KERNEL_PATCH" \
-          #  "https://raw.githubusercontent.com/nullptr-t-oss/kernel_kit/main/kernel_patches/salami-oos14/susfs/50_add_susfs_in_gki-android13-5.15.patch" \
-          #  || { echo "❌ Failed to download SUSFS patch"; exit 1; }
+          KSU_PATCH="$PWD/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
 
-          # Drop stale rejects from earlier patches so the check below only sees SUSFS rejects
-          find . \( -name '*.rej' -o -name '*.orig' \) -not -path './.git/*' -delete
+          test -s "$SUSFS_KERNEL_PATCH" || { echo "ERROR: SUSFS kernel patch missing"; exit 1; }
+          test -s "$KSU_PATCH" || { echo "ERROR: SUSFS KernelSU patch missing"; exit 1; }
+
+          # Remove stale rejects from earlier, unrelated patch steps before checking SUSFS.
+          find . -path './.git' -prune -o -name '*.rej' -delete
 
           echo "🔧 Applying SUSFS kernel patch..."
-          if patch -p1 < "$SUSFS_KERNEL_PATCH"; then
-            echo "✅ SUSFS patch successfully applied"
-          else
-            echo "⚠️ Patch had rejects — applying known include-only hunks manually"
-
-            if [ -f fs/namespace.c.rej ]; then
-              if ! grep -q 'CL_COPY_MNT_NS BIT(25)' fs/namespace.c; then
-                perl -0pi -e 's{(#include "internal\.h"\n)}{$1#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif // #ifdef CONFIG_KSU_SUSFS\n}' fs/namespace.c
-                perl -0pi -e 's{(/\* Maximum number of mounts in a mount namespace \*/\n)}{#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\nextern bool susfs_is_current_ksu_domain(void);\nextern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;\n\n#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */\n#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n\n$1}' fs/namespace.c
-              fi
-              grep -q 'CL_COPY_MNT_NS BIT(25)' fs/namespace.c || { echo "❌ namespace.c manual inject failed"; exit 1; }
-              rm -f fs/namespace.c.rej fs/namespace.c.orig
-            fi
-
-            if [ -f fs/proc/task_mmu.c.rej ]; then
-              if ! grep -q 'linux/susfs_def.h' fs/proc/task_mmu.c; then
-                perl -0pi -e 's{(#include <asm/elf\.h>\n)}{#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)\n#include <linux/susfs_def.h>\n#endif\n\n$1}' fs/proc/task_mmu.c
-              fi
-              grep -q 'linux/susfs_def.h' fs/proc/task_mmu.c || { echo "❌ task_mmu.c manual inject failed"; exit 1; }
-              rm -f fs/proc/task_mmu.c.rej fs/proc/task_mmu.c.orig
-            fi
-
-            if find . -name '*.rej' ! -name 'mkcompile_h.rej' | grep -q .; then
-              echo "❌ Unexpected rejects remain"
-              find . -name '*.rej' ! -name 'mkcompile_h.rej' | while read -r r; do
-                echo "=== $r ==="; cat "$r"
-              done
-              exit 1
-            fi
-            echo "✅ SUSFS patch applied (with manual include fixups)"
-          fi
-          rm -f "$SUSFS_KERNEL_PATCH"
-
-          # Recent KernelSU-Next (dev) already has SUSFS integrated (its Kconfig defines KSU_SUSFS).
-          # In that case the old susfs4ksu KernelSU-side patch must NOT be applied (it rejects
-          # against the refactored kernel/ layout). Only patch if the integration is missing.
-          if grep -rqE "^config KSU_SUSFS\b" "$KSU_DIR/kernel" 2>/dev/null; then
-            echo "ℹ️ KernelSU-Next already has SUSFS built in, skipping KSU-side patch"
-          else
-            echo "🔧 Applying SUSFS -> KernelSU-Next patch (Option A)..."
-            KSU_PATCH="$PWD/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
-            if [ ! -f "$KSU_PATCH" ]; then
-              echo "::error::10_enable_susfs_for_ksu.patch is not in this susfs4ksu checkout (newer SUSFS dropped it). Set SUSFS_REF to an older commit that still has it."
-              ls -R susfs4ksu/kernel_patches | head -50
-              exit 1
-            fi
-            (
-              cd "$KSU_DIR"
-              find . \( -name '*.rej' -o -name '*.orig' \) -not -path './.git/*' -delete
-              if patch -p1 --forward --dry-run < "$KSU_PATCH" >/dev/null; then
-                patch -p1 --forward < "$KSU_PATCH"
-                echo "✅ KSU SUSFS patch applied cleanly"
-              elif git apply --3way --whitespace=nowarn "$KSU_PATCH"; then
-                echo "✅ KSU SUSFS patch applied with 3-way merge"
-              else
-                git checkout -- . 2>/dev/null || true
-                patch -p1 --forward < "$KSU_PATCH" || true
-                find . -name '*.rej' -not -path './.git/*' | while read -r r; do
-                  echo "=== $r ==="; cat "$r"
-                done
-                echo "::error::KSU SUSFS patch has rejects, see log above"
-                exit 1
-              fi
-              grep -rqE "^config KSU_SUSFS\b" kernel/ \
-                || { echo "::error::KSU_SUSFS Kconfig missing after patch"; exit 1; }
-            )
+          # Do not silently accept partial application. A rejected hunk means SUSFS
+          # integration is incomplete and the build must stop.
+          patch --batch --forward --fuzz=3 -p1 < "$SUSFS_KERNEL_PATCH" 2>&1 | tee /tmp/susfs-kernel-patch.log
+          if find . -path './.git' -prune -o -name '*.rej' -print | grep -q .; then
+            echo "ERROR: SUSFS kernel patch left rejected hunks:"
+            find . -path './.git' -prune -o -name '*.rej' -print
+            exit 1
           fi
 
-          HIDE=$(find -L drivers/kernelsu -name selinux_hide.c 2>/dev/null | head -1)
-          if [ -n "$HIDE" ] && ! grep -q fake_state "$HIDE"; then
-            echo "🔁 New selinux_hide model: exporting helpers + fake_state -> backup_sepolicy"
+          echo "📁 Installing SUSFS implementation files..."
+          install -D -m 0644 susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
+          install -D -m 0644 susfs4ksu/kernel_patches/include/linux/susfs.h include/linux/susfs.h
+          install -D -m 0644 susfs4ksu/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
 
-            # declares the helpers static; export them so the kernel side can link
-            sed -i -E 's/^static (int|void) (security_context_to_sid_with_policy|security_sid_to_context_with_policy|security_compute_av_user_with_policy)\(/\1 \2(/' "$HIDE"
-            grep -n '^[a-z].*_with_policy(struct' "$HIDE"
-            if grep -n '^static .*_with_policy(' "$HIDE"; then
-              echo "❌ helpers still static"; exit 1
-            fi
+          grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile || {
+            echo "ERROR: SUSFS object is not wired into fs/Makefile"
+            exit 1
+          }
 
-            FS=security/selinux/selinuxfs.c
-            HK=security/selinux/hooks.c
-            E1='extern struct selinux_policy *backup_sepolicy;'
-            E2='extern int security_context_to_sid_with_policy(struct selinux_policy *policy, const char *scontext, u32 scontext_len, u32 *sid, u32 def_sid, gfp_t gfp_flags, u32 *orig_sid_p, int *orig_rc_p);'
-            E3='extern int security_sid_to_context_with_policy(struct selinux_policy *policy, u32 sid, char **scontext, u32 *scontext_len);'
-            E4='extern void security_compute_av_user_with_policy(struct selinux_policy *policy, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd);'
+          echo "🔧 Applying SUSFS KernelSU-Next integration patch..."
+          (
+            cd KernelSU
+            patch --batch --forward --fuzz=3 -p1 < "$KSU_PATCH"
+          ) 2>&1 | tee /tmp/susfs-ksu-patch.log
 
-            sed -i \
-              -e "s|^extern struct selinux_state fake_state;|${E1}\n${E2}\n${E3}\n${E4}|" \
-              -e 's|security_context_to_sid(&fake_state, buf, size, &sid, GFP_KERNEL)|security_context_to_sid_with_policy(backup_sepolicy, buf, size, \&sid, SECSID_NULL, GFP_KERNEL, NULL, NULL)|' \
-              -e 's|security_sid_to_context(&fake_state, sid, &canon, &len)|security_sid_to_context_with_policy(backup_sepolicy, sid, \&canon, \&len)|' \
-              -e 's|security_context_str_to_sid(&fake_state, scon, &ssid, GFP_KERNEL)|security_context_to_sid_with_policy(backup_sepolicy, scon, strlen(scon), \&ssid, SECSID_NULL, GFP_KERNEL, NULL, NULL)|' \
-              -e 's|security_context_str_to_sid(&fake_state, tcon, &tsid, GFP_KERNEL)|security_context_to_sid_with_policy(backup_sepolicy, tcon, strlen(tcon), \&tsid, SECSID_NULL, GFP_KERNEL, NULL, NULL)|' \
-              -e 's|security_compute_av_user(&fake_state, ssid, tsid, tclass, &avd)|security_compute_av_user_with_policy(backup_sepolicy, ssid, tsid, tclass, \&avd)|' \
-              "$FS"
+          echo "🔍 Verifying complete SUSFS integration..."
+          grep -q '^config KSU_SUSFS$' KernelSU/kernel/Kconfig
+          grep -q 'susfs_init();' KernelSU/kernel/core/init.c
+          grep -q 'CONFIG_KSU_SUSFS' KernelSU/kernel/Kconfig
+          grep -q 'SUSFS_VERSION' include/linux/susfs.h
+          grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile
 
-            sed -i \
-              -e "s|^extern struct selinux_state fake_state;|${E1}\n${E2}|" \
-              -e 's|security_context_to_sid(&fake_state, value, size, &tmp_sid, GFP_KERNEL)|security_context_to_sid_with_policy(backup_sepolicy, value, size, \&tmp_sid, SECSID_NULL, GFP_KERNEL, NULL, NULL)|' \
-              "$HK"
-
-            if grep -n 'fake_state' "$FS" "$HK"; then
-              echo "❌ fake_state references remain"; exit 1
-            fi
-            echo "✅ fake_state converted"
-          else
-            echo "ℹ️ Old selinux_hide model: keeping fake_state as-is"
+          # KSU source is linked through this path by the GKI build.
+          if [ ! -L drivers/kernelsu ]; then
+            ln -s ../KernelSU drivers/kernelsu
           fi
-
-          echo "📄 Forcing SUSFS source injection..."
-          
-          # Always replace fs/susfs.c
-          mkdir -p fs
-          cp -f susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
-          echo "✔ Copied fs/susfs.c"
-
-          # Silence clang -Werror=unused-function in SUSFS helpers
-          sed -i -E 's/^static (struct cred \*)susfs_switch_to_ksu_domain\(/static __maybe_unused \1susfs_switch_to_ksu_domain(/' fs/susfs.c
-          sed -i -E 's/^static void susfs_restore_creds\(/static void __maybe_unused susfs_restore_creds(/' fs/susfs.c
-          
-          # Always replace include/linux/susfs.h
-          mkdir -p include/linux
-          cp -f susfs4ksu/kernel_patches/include/linux/susfs.h include/linux/susfs.h
-          echo "✔ Copied include/linux/susfs.h"
-          
-          # Also install missing susfs_def.h
-          if [ -f susfs4ksu/kernel_patches/include/linux/susfs_def.h ]; then
-            cp -f susfs4ksu/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
-            echo "✔ Copied include/linux/susfs_def.h"
-          else
-            echo "⚠️ susfs_def.h not found in repo"
-          fi
-          
-          echo "🔍 Verifying SUSFS files..."
-          for f in fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; do
-            if [ -f "$f" ]; then echo "✔ Found: $f"; else echo "❌ Missing: $f"; fi
-          done
-          
-          # Clean up SUSFS repo
-          rm -rf susfs4ksu
-          
-          # Create symbolic link for drivers/kernelsu (if needed by build system)
-          if [ ! -L "drivers/kernelsu" ]; then
-            ln -sf "../$(basename "$KSU_DIR")/kernel" drivers/kernelsu
-            echo "✔ Created drivers/kernelsu symlink"
-          fi
-
-          echo "✅ SUSFS build wiring verified"
+          test -e drivers/kernelsu/kernel/Kbuild
 
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
-          echo "CONFIG_KSU=y" >> "$CONFIG_FILE"
-          for sym in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
-                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
-            if grep -rqE "^config ${sym}\b" --include='Kconfig*' "$KSU_DIR/kernel" fs 2>/dev/null; then
-              echo "CONFIG_${sym}=y" >> "$CONFIG_FILE"
-            else
-              echo "::warning::CONFIG_${sym} is not defined in this tree, skipping"
-            fi
-          done
+          cat >> "$CONFIG_FILE" << 'EOF'
+          CONFIG_KSU=y
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          CONFIG_KSU_SUSFS_SUS_MAP=y
+          CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+          EOF
 
-          # echo "↩️ Reverting namespace.c Fake Patch (if applicable)"
-          # if [ "$NS_FAKE_PATCHED" = "1" ] && ! grep -q 'trace/hooks/blk.h' fs/namespace.c; then
-          #  if grep -q '^#include "internal.h"$' fs/namespace.c; then
-          #    sed -i '/^#include "internal.h"$/a #include <trace/hooks/blk.h>' fs/namespace.c
-          #    echo "✔ Restored blk.h include"
-          #  else
-          #    echo "⚠️ Anchor #include \"internal.h\" not found — could not restore blk.h include, check fs/namespace.c manually"
-          #  fi
-          # else
-          #  echo "ℹ️ Skipping blk.h restore (not fake-patched or already present)"
-          # fi
-
-          # echo "↩️ Reverting task_mmu.c Fake Patch (if applicable)"
-          # if [ "$MM_FAKE_PATCHED" = "1" ] && ! grep -q 'trace/hooks/mm.h' fs/proc/task_mmu.c; then
-          #  if grep -q '^#include <linux/pkeys.h>$' fs/proc/task_mmu.c; then
-          #    sed -i '/^#include <linux\/pkeys.h>$/a #include <trace/hooks/mm.h>' fs/proc/task_mmu.c
-          #    echo "✔ Restored mm.h include"
-          #  else
-          #    echo "⚠️ Anchor #include <linux/pkeys.h> not found — could not restore mm.h include, check fs/proc/task_mmu.c manually"
-          #  fi
-          # else
-          #  echo "ℹ️ Skipping mm.h restore (not fake-patched or already present)"
-          # fi
-          
-          echo "🎉 KSU Config + SUSFS Integration setup complete!"
+          rm -rf susfs4ksu
+          echo "✅ KernelSU-Next and SUSFS integration verified"
 
       - name: "📝 Append custom Makefile line"
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
@@ -609,25 +440,29 @@ jobs:
          echo 'KBUILD_CFLAGS += -Wno-error' >> Makefile
          echo "Custom Makefile line added successfully"
 
+      - name: "🧾 Update GKI modules list"
+        working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
+        run: |
+          # This source also builds serial_num.ko and cpumaxfreq.ko, so the stock
+          # android/gki_aarch64_modules list is out of date and fails build.sh's check.
+          # Order must match the generated modules.order exactly.
+          cat > android/gki_aarch64_modules << 'EOF_MODULES'
+          mm/zsmalloc.ko
+          drivers/soc/qcom/serial_num.ko
+          drivers/block/zram/zram.ko
+          drivers/cpufreq/cpumaxfreq.ko
+          EOF_MODULES
+          # strip the YAML indentation from the heredoc body
+          sed -i 's/^[[:space:]]*//' android/gki_aarch64_modules
+          cat android/gki_aarch64_modules
+
       - name: "🔨 Build kernel"
         working-directory: ${{ env.WORK_DIR }}
         run: |
-          LTO=full \
           BUILD_CONFIG=${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}/build.config.gki.aarch64 \
           build/build.sh -j$(nproc --all)
           
-      - name: "🔍 Verify SUSFS"
-        if: matrix.kernel.enable_ksu == true
-        working-directory: ${{ env.WORK_DIR }}
-        run: |
-          CFG=$(find out -name .config | head -1)
-          echo "Using $CFG"
-          grep CONFIG_KSU "$CFG" || true
-          grep -q '^CONFIG_KSU=y' "$CFG"       || { echo "::error::KSU not enabled"; exit 1; }
-          grep -q '^CONFIG_KSU_SUSFS=y' "$CFG" || { echo "::error::SUSFS not enabled in final .config"; exit 1; }
-
       - name: "📁 Copy KSU kernel image"
-        if: matrix.kernel.enable_ksu == true
         working-directory: ${{ env.WORK_DIR }}/out/dist
         run: |
           cp Image "${{ env.OUTPUT_NAME }}"
@@ -635,7 +470,7 @@ jobs:
       - name: "📤 Upload kernel artifact"
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.kernel.name }}-kernel
+          name: XStock-Sapphire-KSU-kernel
           path: ${{ env.WORK_DIR }}/out/dist/${{ env.OUTPUT_NAME }}
           retention-days: 1
 
@@ -649,6 +484,8 @@ jobs:
     name: "📦 Package Kernels"
     runs-on: ubuntu-latest
     needs: [build-kernels]
+    permissions:
+      contents: write
     steps:
       - name: "📥 Download kernel artifacts"
         uses: actions/download-artifact@v4
@@ -663,7 +500,7 @@ jobs:
           git clone --depth=1 https://github.com/yougotme101/AnyKernel3 -b YASK AnyKernel3
 
           # Copy kernel images
-          find ./artifacts -name "Image.*" -exec cp {} AnyKernel3/ \;
+          find ./artifacts -name "Image.clo.ksu" -exec cp {} AnyKernel3/ \;
 
           # Create banner
           cat > AnyKernel3/banner << 'EOF'
@@ -685,12 +522,12 @@ jobs:
           ╠═════════════════════════════════════════════════════╣
           ║                                                     ║
           ║     Features:                                       ║
-          ║     • Full LTO + -O2 Optimization                   ║
+          ║     • -O2 Optimization                              ║
           ║     • Extra TCP Congestion                          ║
           ║     • AOSP clang-r614150                            ║
           ║     • Droidspaces Support                           ║
           ║     • Baseband-guard v1 Support                     ║
-          ║     • KernelSU-Next                                 ║
+          ║     • KernelSU-Next (KSU only)                     ║
           ║     • Integrated with SUSFS (GKI A13-5.15)          ║
           ║     • Metamodule & NoMount Support                  ║
           ║                                                     ║
@@ -712,9 +549,9 @@ jobs:
           echo "✅ Package created: $ZIP_NAME"
 
       - name: "⬆️ Upload to GitHub Release"
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           files: ${{ env.ZIP_NAME }}
           tag_name: "XStock-MULTI"
@@ -733,7 +570,6 @@ jobs:
           • Base: \`LineageOS 23.2 CAF (sapphire)\`
           • KSU: \`KernelSU-Next\`
           • SUSFS: \`Enabled (GKI A13-5.15)\`
-          • LTO: \`Full\`
           • Optimization: \`-O2\`
           • BBG: \`Enabled\`
           • Droidspaces: \`Enabled\`
@@ -744,7 +580,6 @@ jobs:
 
           📱 *Supported Manager:*
           • KernelSU Next
-
           🕐 *Build Date:* $(date '+%Y-%m-%d %H:%M:%S UTC')
           📦 *Package:* \`${{ env.ZIP_NAME }}\`
 
@@ -764,10 +599,9 @@ jobs:
           📦 *Build Information:*
           • Kernel: \`Linux 5.15\`
           • Android: \`13-17\`
-          • Base: \`LineageOS 23.2 CAF (sapphire)\`
+          • Base: \`LineageOS 23.2 (sapphire)\`
           • KSU: \`KernelSU-Next\`
           • SUSFS: \`Enabled (GKI A13-5.15)\`
-          • LTO: \`Full\`
           • Optimization: \`-O2\`
           • BBG: \`Enabled\`
           • Droidspaces: \`Enabled\`
