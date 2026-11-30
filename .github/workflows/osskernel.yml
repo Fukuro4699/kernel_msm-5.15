@@ -403,11 +403,28 @@ jobs:
           fi
 
           echo "📁 Installing SUSFS implementation files..."
-          cp -f susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
-          cp -f susfs4ksu/kernel_patches/include/linux/susfs.h include/linux/susfs.h
-          if [ -f susfs4ksu/kernel_patches/include/linux/susfs_def.h ]; then
-            cp -f susfs4ksu/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
-          fi
+          SUSFS_SOURCE="susfs4ksu/kernel_patches"
+          SUSFS_FILES=(
+            "${SUSFS_SOURCE}/fs/susfs.c:fs/susfs.c"
+            "${SUSFS_SOURCE}/include/linux/susfs.h:include/linux/susfs.h"
+            "${SUSFS_SOURCE}/include/linux/susfs_def.h:include/linux/susfs_def.h"
+          )
+
+          # Check every source first so a missing file is reported explicitly.
+          for entry in "${SUSFS_FILES[@]}"; do
+            src="${entry%%:*}"
+            test -s "$src" || { echo "❌ Missing SUSFS source file: $src"; exit 1; }
+          done
+
+          mkdir -p fs include/linux
+          rm -rf fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h
+          for entry in "${SUSFS_FILES[@]}"; do
+            src="${entry%%:*}"
+            dst="${entry#*:}"
+            install -D -m 0644 "$src" "$dst"
+            test -s "$dst" || { echo "❌ SUSFS copy failed: $src -> $dst"; exit 1; }
+            echo "✔ Installed $dst"
+          done
 
           # pershoot's dev-susfs branch supplies the KernelSU-side SUSFS integration.
           # Do not apply the legacy 10_enable_susfs_for_ksu.patch to this branch.
