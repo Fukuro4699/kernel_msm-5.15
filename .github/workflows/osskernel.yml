@@ -352,23 +352,92 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf ./KernelSU ./KernelSU-Next ./drivers/kernelsu
+          rm -rf ./KernelSU ./KernelSU-Next ./drivers/kernelsu ./susfs4ksu
 
-          echo "📦 Installing KSU..."
-          echo "Applying KernelSU-Next (dev-susfs)..."
+          echo "📦 Installing KernelSU-Next (pershoot dev-susfs)..."
           curl -fLSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
-          echo "Applying All Managers Patch..."
-          curl -fLSs "https://raw.githubusercontent.com/RapliVx/kernel_builder/refs/heads/main/patch/ksun-add-more-managers-support.patch" | patch -p1 -d KernelSU-Next
-          if [ ! -L "drivers/kernelsu" ]; then
-             ln -sf ../KernelSU-Next drivers/kernelsu
+          test -d KernelSU-Next/kernel
+          test -L drivers/kernelsu
+          test -e drivers/kernelsu/Kbuild
+
+          echo "📦 Applying All Managers patch..."
+          curl -fLSs "https://raw.githubusercontent.com/RapliVx/kernel_builder/refs/heads/main/patch/ksun-add-more-managers-support.patch" | patch --batch --forward -p1 -d KernelSU-Next
+
+          echo "📥 Fetching SUSFS kernel integration for GKI Android 13 / 5.15..."
+          git clone --depth=1 --branch gki-android13-5.15 \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
+
+          SUSFS_KERNEL_PATCH="susfs4ksu/kernel_patches/50_add_susfs_in_gki-android13-5.15.patch"
+          test -f "$SUSFS_KERNEL_PATCH"
+          test -f susfs4ksu/kernel_patches/fs/susfs.c
+          test -f susfs4ksu/kernel_patches/include/linux/susfs.h
+
+          echo "🔧 Applying SUSFS kernel patch..."
+          if patch --batch --forward -p1 < "$SUSFS_KERNEL_PATCH"; then
+            echo "✔ SUSFS kernel patch applied"
+          else
+            echo "⚠️ Patch had rejects; applying the known include fixups from the SUSFS integration"
+
+            if [ -f fs/namespace.c.rej ]; then
+              if ! grep -q 'CL_COPY_MNT_NS BIT(25)' fs/namespace.c; then
+                perl -0pi -e 's{(#include "internal\.h"\n)}{$1#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif\n}' fs/namespace.c
+                perl -0pi -e 's{(/\* Maximum number of mounts in a mount namespace \*/\n)}{#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\nextern bool susfs_is_current_ksu_domain(void);\nextern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;\n#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */\n#endif\n\n$1}' fs/namespace.c
+              fi
+              grep -q 'CL_COPY_MNT_NS BIT(25)' fs/namespace.c || { echo "❌ namespace.c SUSFS fixup failed"; exit 1; }
+              rm -f fs/namespace.c.rej fs/namespace.c.orig
+            fi
+
+            if [ -f fs/proc/task_mmu.c.rej ]; then
+              if ! grep -q 'linux/susfs_def.h' fs/proc/task_mmu.c; then
+                perl -0pi -e 's{(#include <asm/elf\.h>\n)}{#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)\n#include <linux/susfs_def.h>\n#endif\n\n$1}' fs/proc/task_mmu.c
+              fi
+              grep -q 'linux/susfs_def.h' fs/proc/task_mmu.c || { echo "❌ task_mmu.c SUSFS fixup failed"; exit 1; }
+              rm -f fs/proc/task_mmu.c.rej fs/proc/task_mmu.c.orig
+            fi
+
+            if find . -name '*.rej' ! -name 'mkcompile_h.rej' | grep -q .; then
+              echo "❌ Unexpected patch rejects remain"
+              find . -name '*.rej' ! -name 'mkcompile_h.rej' -print
+              exit 1
+            fi
           fi
 
-          echo "✔ KSU installed successfully"
+          echo "📁 Installing SUSFS implementation files..."
+          cp -f susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
+          cp -f susfs4ksu/kernel_patches/include/linux/susfs.h include/linux/susfs.h
+          if [ -f susfs4ksu/kernel_patches/include/linux/susfs_def.h ]; then
+            cp -f susfs4ksu/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
+          fi
+
+          # pershoot's dev-susfs branch supplies the KernelSU-side SUSFS integration.
+          # Do not apply the legacy 10_enable_susfs_for_ksu.patch to this branch.
+          grep -q 'CONFIG_KSU_SUSFS' KernelSU-Next/kernel/Kconfig
+
+          echo "🔍 Verifying SUSFS source files..."
+          for f in fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; do
+            test -s "$f" || { echo "❌ Missing SUSFS file: $f"; exit 1; }
+            echo "✔ $f"
+          done
 
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
-          cat >> "$CONFIG_FILE" << 'EOF'
-          CONFIG_KSU=y
-          EOF
+          for opt in \
+            CONFIG_KSU \
+            CONFIG_KSU_SUSFS \
+            CONFIG_KSU_SUSFS_SUS_PATH \
+            CONFIG_KSU_SUSFS_SUS_MOUNT \
+            CONFIG_KSU_SUSFS_SUS_KSTAT \
+            CONFIG_KSU_SUSFS_SPOOF_UNAME \
+            CONFIG_KSU_SUSFS_ENABLE_LOG \
+            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+            CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            CONFIG_KSU_SUSFS_OPEN_REDIRECT \
+            CONFIG_KSU_SUSFS_SUS_MAP; do
+            sed -i "/^# ${opt} is not set$/d;/^${opt}=/d" "$CONFIG_FILE"
+            echo "${opt}=y" >> "$CONFIG_FILE"
+          done
+
+          rm -rf susfs4ksu
+          echo "✔ KernelSU-Next + Multi Manager + SUSFS integration complete"
 
       - name: "📝 Append custom Makefile line"
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
