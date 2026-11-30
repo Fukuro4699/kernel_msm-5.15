@@ -349,7 +349,7 @@ jobs:
         if: matrix.kernel.enable_ksu == true
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
         run: |
-          rm -rf ./KernelSU ./drivers/kernelsu
+          rm -rf ./KernelSU ./KernelSU-Next ./drivers/kernelsu
 
           # Original KernelSU-Next (no SUSFS built in, so SUSFS is patched in below)
           KSUN_REF="dev"
@@ -359,9 +359,18 @@ jobs:
           echo "📦 Installing KernelSU-Next ($KSUN_REF)..."
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${KSUN_REF}/kernel/setup.sh" | bash -s "$KSUN_REF"
 
-          echo "KSU origin: $(git -C KernelSU remote get-url origin)"
-          echo "KSU branch: $(git -C KernelSU rev-parse --abbrev-ref HEAD)"
-          git -C KernelSU log -1 --oneline
+          # KernelSU-Next's setup.sh clones into ./KernelSU-Next (not ./KernelSU) and
+          # symlinks drivers/kernelsu -> ../KernelSU-Next/kernel; detect it instead of guessing
+          if [ -L drivers/kernelsu ]; then
+            KSU_DIR=$(dirname "$(readlink -f drivers/kernelsu)")
+          else
+            KSU_DIR=$(find . -maxdepth 1 -type d \( -name 'KernelSU*' \) | head -1)
+          fi
+          [ -d "$KSU_DIR/kernel" ] || { echo "::error::KernelSU source dir not found"; ls -la . drivers | head -40; exit 1; }
+          echo "KSU dir: $KSU_DIR"
+          echo "KSU origin: $(git -C "$KSU_DIR" remote get-url origin)"
+          echo "KSU branch: $(git -C "$KSU_DIR" rev-parse --abbrev-ref HEAD)"
+          git -C "$KSU_DIR" log -1 --oneline
           echo "✔ KSU installed successfully"
           
           # Clone SUSFS4KSU for kernel patches only (not KSU integration)
@@ -445,7 +454,7 @@ jobs:
             exit 1
           fi
           (
-            cd KernelSU
+            cd "$KSU_DIR"
             find . \( -name '*.rej' -o -name '*.orig' \) -not -path './.git/*' -delete
             if patch -p1 --forward --dry-run < "$KSU_PATCH" >/dev/null; then
               patch -p1 --forward < "$KSU_PATCH"
@@ -539,7 +548,7 @@ jobs:
           
           # Create symbolic link for drivers/kernelsu (if needed by build system)
           if [ ! -L "drivers/kernelsu" ]; then
-            ln -sf ../KernelSU drivers/kernelsu
+            ln -sf "../$(basename "$KSU_DIR")/kernel" drivers/kernelsu
             echo "✔ Created drivers/kernelsu symlink"
           fi
 
@@ -550,7 +559,7 @@ jobs:
           for sym in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
                      KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
                      KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
-            if grep -rqE "^config ${sym}\b" --include='Kconfig*' KernelSU/kernel fs 2>/dev/null; then
+            if grep -rqE "^config ${sym}\b" --include='Kconfig*' "$KSU_DIR/kernel" fs 2>/dev/null; then
               echo "CONFIG_${sym}=y" >> "$CONFIG_FILE"
             else
               echo "::warning::CONFIG_${sym} is not defined in this tree, skipping"
