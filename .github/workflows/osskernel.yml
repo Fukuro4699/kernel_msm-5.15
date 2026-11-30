@@ -25,7 +25,7 @@ jobs:
             branch: "lineage-23.2"
             defconfig: "gki_defconfig"
             local_version: "-XStock-Sapphire"
-            output_name: "Image.sapphire.ksu"
+            output_name: "Image.clo.ksu"
             enable_ksu: true
             extra_patches:
               - "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/main/0001-gki-fixup.patch"
@@ -39,7 +39,7 @@ jobs:
             branch: "lineage-23.2"
             defconfig: "gki_defconfig"
             local_version: "-XStock-Sapphire"
-            output_name: "Image.sapphire.noksu"
+            output_name: "Image.clo.noksu"
             enable_ksu: false
             extra_patches:
               - "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/main/0001-gki-fixup.patch"
@@ -366,7 +366,7 @@ jobs:
           rm -rf ./KernelSU ./drivers/kernelsu
 
           echo "📦 Installing KSU..."
-          curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
           
           echo "✔ KSU installed successfully"
           
@@ -664,7 +664,7 @@ jobs:
           ║     • AOSP clang-r614150                            ║
           ║     • Droidspaces Support                           ║
           ║     • Baseband-guard v1 Support                     ║
-          ║     • Vanilla & BakaSU (Multi Manager Support).     ║
+          ║     • KernelSU-Next                                 ║
           ║     • Integrated with SUSFS (GKI A13-5.15)          ║
           ║     • Metamodule & NoMount Support                  ║
           ║                                                     ║
@@ -705,7 +705,7 @@ jobs:
           • Kernel: \`Linux 5.15\`
           • Android: \`13-17\`
           • Base: \`LineageOS 23.2 CAF (sapphire)\`
-          • KSU: \`BakaSU\`
+          • KSU: \`KernelSU-Next\`
           • SUSFS: \`Enabled (GKI A13-5.15)\`
           • Optimization: \`-O2\`
           • BBG: \`Enabled\`
@@ -716,10 +716,7 @@ jobs:
           • Redmi Note 13 4G (sapphire/sapphiren)
 
           📱 *Supported Manager:*
-          • KSU by tian
-          • KowSU
-          • BakaSU (Main Root Manager)
-
+          • KernelSU Next
           🕐 *Build Date:* $(date '+%Y-%m-%d %H:%M:%S UTC')
           📦 *Package:* \`${{ env.ZIP_NAME }}\`
 
@@ -739,8 +736,8 @@ jobs:
           📦 *Build Information:*
           • Kernel: \`Linux 5.15\`
           • Android: \`13-17\`
-          • Base: \`LineageOS 23.2 CAF (sapphire)\`
-          • KSU: \`BakaSU\`
+          • Base: \`LineageOS 23.2 (sapphire)\`
+          • KSU: \`KernelSU-Next\`
           • SUSFS: \`Enabled (GKI A13-5.15)\`
           • Optimization: \`-O2\`
           • BBG: \`Enabled\`
