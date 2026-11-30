@@ -353,11 +353,14 @@ jobs:
           set -euo pipefail
 
           echo "📦 Installing KernelSU-Next..."
-          rm -rf ./KernelSU ./drivers/kernelsu
+          rm -rf ./KernelSU-Next ./KernelSU ./drivers/kernelsu
           curl -fLSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
 
-          test -d KernelSU || { echo "ERROR: KernelSU source directory missing"; exit 1; }
-          test -f KernelSU/kernel/Kbuild || { echo "ERROR: KernelSU kernel/Kbuild missing"; exit 1; }
+          KSU_DIR="$PWD/KernelSU-Next"
+          test -d "$KSU_DIR" || { echo "ERROR: KernelSU-Next source directory missing"; exit 1; }
+          test -f "$KSU_DIR/kernel/Kbuild" || { echo "ERROR: KernelSU-Next kernel/Kbuild missing"; exit 1; }
+          test -L drivers/kernelsu || { echo "ERROR: setup.sh did not create drivers/kernelsu symlink"; exit 1; }
+          test -e drivers/kernelsu/Kbuild || { echo "ERROR: drivers/kernelsu does not resolve to the KSU kernel tree"; exit 1; }
 
           echo "📦 Fetching SUSFS patches..."
           git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git \
@@ -394,22 +397,19 @@ jobs:
 
           echo "🔧 Applying SUSFS KernelSU-Next integration patch..."
           (
-            cd KernelSU
+            cd KernelSU-Next
             patch --batch --forward --fuzz=3 -p1 < "$KSU_PATCH"
           ) 2>&1 | tee /tmp/susfs-ksu-patch.log
 
           echo "🔍 Verifying complete SUSFS integration..."
-          grep -q '^config KSU_SUSFS$' KernelSU/kernel/Kconfig
-          grep -q 'susfs_init();' KernelSU/kernel/core/init.c
-          grep -q 'CONFIG_KSU_SUSFS' KernelSU/kernel/Kconfig
+          grep -q '^config KSU_SUSFS$' KernelSU-Next/kernel/Kconfig
+          grep -q 'susfs_init();' KernelSU-Next/kernel/core/init.c
+          grep -q 'CONFIG_KSU_SUSFS' KernelSU-Next/kernel/Kconfig
           grep -q 'SUSFS_VERSION' include/linux/susfs.h
           grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile
 
-          # KSU source is linked through this path by the GKI build.
-          if [ ! -L drivers/kernelsu ]; then
-            ln -s ../KernelSU drivers/kernelsu
-          fi
-          test -e drivers/kernelsu/kernel/Kbuild
+          # setup.sh already links drivers/kernelsu directly to KernelSU-Next/kernel.
+          # Keep that link; do not replace it with a second-level symlink.
 
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
           cat >> "$CONFIG_FILE" << 'EOF'
