@@ -446,33 +446,40 @@ jobs:
           fi
           rm -f "$SUSFS_KERNEL_PATCH"
 
-          echo "🔧 Applying SUSFS -> KernelSU-Next patch (Option A)..."
-          KSU_PATCH="$PWD/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
-          if [ ! -f "$KSU_PATCH" ]; then
-            echo "::error::10_enable_susfs_for_ksu.patch is not in this susfs4ksu checkout (newer SUSFS dropped it). Set SUSFS_REF to an older commit that still has it."
-            ls -R susfs4ksu/kernel_patches | head -50
-            exit 1
-          fi
-          (
-            cd "$KSU_DIR"
-            find . \( -name '*.rej' -o -name '*.orig' \) -not -path './.git/*' -delete
-            if patch -p1 --forward --dry-run < "$KSU_PATCH" >/dev/null; then
-              patch -p1 --forward < "$KSU_PATCH"
-              echo "✅ KSU SUSFS patch applied cleanly"
-            elif git apply --3way --whitespace=nowarn "$KSU_PATCH"; then
-              echo "✅ KSU SUSFS patch applied with 3-way merge"
-            else
-              git checkout -- . 2>/dev/null || true
-              patch -p1 --forward < "$KSU_PATCH" || true
-              find . -name '*.rej' -not -path './.git/*' | while read -r r; do
-                echo "=== $r ==="; cat "$r"
-              done
-              echo "::error::KSU SUSFS patch has rejects, see log above"
+          # Recent KernelSU-Next (dev) already has SUSFS integrated (its Kconfig defines KSU_SUSFS).
+          # In that case the old susfs4ksu KernelSU-side patch must NOT be applied (it rejects
+          # against the refactored kernel/ layout). Only patch if the integration is missing.
+          if grep -rqE "^config KSU_SUSFS\b" "$KSU_DIR/kernel" 2>/dev/null; then
+            echo "ℹ️ KernelSU-Next already has SUSFS built in, skipping KSU-side patch"
+          else
+            echo "🔧 Applying SUSFS -> KernelSU-Next patch (Option A)..."
+            KSU_PATCH="$PWD/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
+            if [ ! -f "$KSU_PATCH" ]; then
+              echo "::error::10_enable_susfs_for_ksu.patch is not in this susfs4ksu checkout (newer SUSFS dropped it). Set SUSFS_REF to an older commit that still has it."
+              ls -R susfs4ksu/kernel_patches | head -50
               exit 1
             fi
-            grep -rqE "^config KSU_SUSFS\b" kernel/ \
-              || { echo "::error::KSU_SUSFS Kconfig missing after patch"; exit 1; }
-          )
+            (
+              cd "$KSU_DIR"
+              find . \( -name '*.rej' -o -name '*.orig' \) -not -path './.git/*' -delete
+              if patch -p1 --forward --dry-run < "$KSU_PATCH" >/dev/null; then
+                patch -p1 --forward < "$KSU_PATCH"
+                echo "✅ KSU SUSFS patch applied cleanly"
+              elif git apply --3way --whitespace=nowarn "$KSU_PATCH"; then
+                echo "✅ KSU SUSFS patch applied with 3-way merge"
+              else
+                git checkout -- . 2>/dev/null || true
+                patch -p1 --forward < "$KSU_PATCH" || true
+                find . -name '*.rej' -not -path './.git/*' | while read -r r; do
+                  echo "=== $r ==="; cat "$r"
+                done
+                echo "::error::KSU SUSFS patch has rejects, see log above"
+                exit 1
+              fi
+              grep -rqE "^config KSU_SUSFS\b" kernel/ \
+                || { echo "::error::KSU_SUSFS Kconfig missing after patch"; exit 1; }
+            )
+          fi
 
           HIDE=$(find -L drivers/kernelsu -name selinux_hide.c 2>/dev/null | head -1)
           if [ -n "$HIDE" ] && ! grep -q fake_state "$HIDE"; then
