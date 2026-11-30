@@ -373,7 +373,7 @@ jobs:
           test -s "$KSU_PATCH" || { echo "ERROR: SUSFS KernelSU patch missing"; exit 1; }
 
           # Remove stale rejects from earlier, unrelated patch steps before checking SUSFS.
-          find . -path './.git' -prune -o -name '*.rej' -delete
+          find . -name '*.rej' -type f -delete
 
           echo "🔧 Applying SUSFS kernel patch..."
           # Do not silently accept partial application. A rejected hunk means SUSFS
