@@ -428,7 +428,10 @@ jobs:
 
           # pershoot's dev-susfs branch supplies the KernelSU-side SUSFS integration.
           # Do not apply the legacy 10_enable_susfs_for_ksu.patch to this branch.
-          grep -q 'CONFIG_KSU_SUSFS' KernelSU-Next/kernel/Kconfig
+          if ! grep -Eq '^[[:space:]]*config[[:space:]]+KSU_SUSFS([[:space:]]|$)' KernelSU-Next/kernel/Kconfig; then
+            echo "❌ KernelSU-Next dev-susfs Kconfig entry 'KSU_SUSFS' was not found"
+            exit 1
+          fi
 
           echo "🔍 Verifying SUSFS source files..."
           for f in fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; do
