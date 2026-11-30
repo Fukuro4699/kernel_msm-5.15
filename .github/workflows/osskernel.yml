@@ -366,7 +366,7 @@ jobs:
           rm -rf ./KernelSU ./drivers/kernelsu
 
           echo "📦 Installing KSU..."
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s stable
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
           
           echo "✔ KSU installed successfully"
           
@@ -442,7 +442,8 @@ jobs:
             echo "🔁 New selinux_hide model: exporting helpers + fake_state -> backup_sepolicy"
 
             # declares the helpers static; export them so the kernel side can link
-            sed -i -E 's/^static (int|void) (security_context_to_sid_with_policy|security_sid_to_context_with_policy|security_compute_av_user_with_policy)\(/\1 \2(/' "$HIDE"
+            # sed -i -E 's/^static (int|void) (security_context_to_sid_with_policy|security_sid_to_context_with_policy|security_compute_av_user_with_policy)\(/\1 \2(/' "$HIDE"
+            sed -i -E 's/^static (int|void) (__[A-Za-z0-9_]+ )?(security_context_to_sid_with_policy|security_sid_to_context_with_policy|security_compute_av_user_with_policy)\(/\1 \2\3(/' "$HIDE"
             grep -n '^[a-z].*_with_policy(struct' "$HIDE"
             if grep -n '^static .*_with_policy(' "$HIDE"; then
               echo "❌ helpers still static"; exit 1
